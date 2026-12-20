@@ -1,0 +1,986 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>お天気ビューワー — リアルタイム＆週間予報</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font-family: 'Inter', 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif;
+      min-height: 100vh;
+      color: #f8fafc;
+      transition: background 0.8s ease;
+      overflow-x: hidden;
+    }
+
+    /* Dynamic sky themes */
+    body.theme-clear-day {
+      background: linear-gradient(160deg, #1d4ed8 0%, #3b82f6 42%, #0ea5e9 100%);
+    }
+    body.theme-clear-night {
+      background: linear-gradient(160deg, #0b1120 0%, #1e1b4b 48%, #312e81 100%);
+    }
+    body.theme-cloudy {
+      background: linear-gradient(160deg, #334155 0%, #475569 50%, #64748b 100%);
+    }
+    body.theme-rain {
+      background: linear-gradient(160deg, #0f172a 0%, #1e3a5f 55%, #334155 100%);
+    }
+    body.theme-snow {
+      background: linear-gradient(160deg, #1e293b 0%, #475569 52%, #64748b 100%);
+    }
+    body.theme-storm {
+      background: linear-gradient(160deg, #090d16 0%, #1e1b4b 55%, #334155 100%);
+    }
+
+    /* Subtle atmospheric overlay */
+    #sky-effects {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 0;
+    }
+    .rain-drop {
+      position: absolute;
+      width: 1.5px;
+      height: 18px;
+      background: linear-gradient(to bottom, rgba(255,255,255,0), rgba(186,230,253,0.65));
+      border-radius: 999px;
+      animation: rainFall linear infinite;
+    }
+    @keyframes rainFall {
+      0% { transform: translateY(-20vh) translateX(0); opacity: 0; }
+      15% { opacity: 1; }
+      85% { opacity: 1; }
+      100% { transform: translateY(115vh) translateX(-18px); opacity: 0; }
+    }
+    .snow-flake {
+      position: absolute;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.85);
+      animation: snowFall linear infinite;
+    }
+    @keyframes snowFall {
+      0% { transform: translateY(-10vh) translateX(0); opacity: 0; }
+      15% { opacity: 0.9; }
+      85% { opacity: 0.85; }
+      100% { transform: translateY(110vh) translateX(28px); opacity: 0; }
+    }
+    .star-dot {
+      position: absolute;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.9);
+      animation: twinkle ease-in-out infinite alternate;
+    }
+    @keyframes twinkle {
+      0% { opacity: 0.2; transform: scale(0.8); }
+      100% { opacity: 0.95; transform: scale(1.2); }
+    }
+
+    .glass {
+      background: rgba(15, 23, 42, 0.28);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22);
+    }
+    .glass-soft {
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .scroll-x-clean {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255,255,255,0.28) transparent;
+    }
+    .scroll-x-clean::-webkit-scrollbar {
+      height: 6px;
+    }
+    .scroll-x-clean::-webkit-scrollbar-thumb {
+      background: rgba(255,255,255,0.28);
+      border-radius: 999px;
+    }
+    .scroll-x-clean::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .city-pill {
+      transition: all 0.2s ease;
+    }
+    .city-pill.active {
+      background: rgba(255, 255, 255, 0.92);
+      color: #0f172a;
+      border-color: rgba(255, 255, 255, 0.95);
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+    }
+
+    .spinner {
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .toast-enter {
+      animation: toastIn 0.25s ease-out forwards;
+    }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translate(-50%, 16px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+  </style>
+</head>
+<body class="theme-clear-night">
+  <div id="sky-effects" aria-hidden="true"></div>
+
+  <div class="relative z-10 max-w-5xl mx-auto px-4 py-5 sm:px-6 sm:py-7">
+    <!-- Top bar -->
+    <header class="flex flex-col gap-4 mb-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl glass-soft flex items-center justify-center shrink-0">
+            <svg class="w-5 h-5 text-sky-200" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="text-lg font-bold tracking-tight leading-tight">お天気ビューワー</h1>
+            <div class="flex items-center gap-2 mt-0.5">
+              <span id="data-badge" class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/15 text-sky-100">
+                <span id="data-dot" class="w-1.5 h-1.5 rounded-full bg-amber-300"></span>
+                <span id="data-status-text">読み込み中...</span>
+              </span>
+              <span id="updated-at" class="text-[11px] text-white/70"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <!-- Unit toggle -->
+          <div class="inline-flex rounded-xl p-0.5 glass-soft" role="group" aria-label="温度の単位">
+            <button id="unit-c" type="button" class="px-3 py-1.5 text-xs font-semibold rounded-[10px] transition bg-white text-slate-900 shadow-sm">°C</button>
+            <button id="unit-f" type="button" class="px-3 py-1.5 text-xs font-semibold rounded-[10px] transition text-white/80 hover:text-white">°F</button>
+          </div>
+          <!-- Refresh -->
+          <button id="refresh-btn" type="button" class="glass-soft hover:bg-white/20 active:scale-95 transition rounded-xl px-3 py-2 text-xs font-medium inline-flex items-center gap-1.5" title="最新データに更新">
+            <svg id="refresh-icon" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5"/>
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+              <path d="M16 16h5v5"/>
+            </svg>
+            <span class="hidden sm:inline">更新</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Search + Saved Cities -->
+      <div class="flex flex-col sm:flex-row gap-3">
+        <form id="search-form" class="relative flex-1 max-w-md" autocomplete="off">
+          <svg class="w-4 h-4 text-white/60 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input id="city-search" type="text" placeholder="都市名で検索（例：京都、仙台、名古屋、London）"
+            class="w-full glass-soft rounded-xl pl-10 pr-20 py-2.5 text-sm text-white placeholder-white/55 focus:outline-none focus:ring-2 focus:ring-white/40" />
+          <button type="submit" class="absolute right-1.5 top-1/2 -translate-y-1/2 px-3 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 text-xs font-semibold transition">
+            検索
+          </button>
+        </form>
+
+        <div id="city-pills" class="flex items-center gap-2 overflow-x-auto scroll-x-clean pb-1 sm:pb-0"></div>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="space-y-5">
+      <!-- Hero Card -->
+      <section class="glass rounded-3xl p-5 sm:p-7">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div class="space-y-2">
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <h2 id="city-name" class="text-2xl sm:text-3xl font-bold tracking-tight">香美市</h2>
+              <span id="city-region" class="text-xs font-medium px-2.5 py-1 rounded-full bg-white/15 text-white/90">高知県</span>
+              <button id="fav-btn" type="button" class="p-1.5 rounded-lg hover:bg-white/15 transition" title="よく見る都市に追加 / 解除" aria-label="お気に入り切り替え">
+                <svg id="fav-icon" class="w-4 h-4 text-white/75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+                </svg>
+              </button>
+            </div>
+            <p id="current-date" class="text-sm text-white/75"></p>
+            <div class="flex items-end gap-4 pt-1">
+              <span id="current-temp" class="text-6xl sm:text-7xl font-bold leading-none tracking-tighter">--°</span>
+              <div class="pb-1.5 space-y-1">
+                <p id="current-desc" class="text-lg font-semibold">--</p>
+                <p id="current-hilo" class="text-sm text-white/80">最高 --° / 最低 --°</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-row md:flex-col items-center md:items-end justify-between gap-4">
+            <div id="hero-icon" class="w-24 h-24 sm:w-28 sm:h-28 flex items-center justify-center shrink-0"></div>
+            <div class="glass-soft rounded-2xl px-4 py-3 max-w-xs text-left md:text-right">
+              <p class="text-[11px] font-semibold text-sky-200 uppercase tracking-wider mb-0.5">きょうのひとこと</p>
+              <p id="comfort-tip" class="text-xs sm:text-sm text-white/95 leading-relaxed">--</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Hourly Forecast Strip -->
+      <section class="glass rounded-3xl p-5">
+        <div class="flex items-center justify-between mb-3.5">
+          <h3 class="text-sm font-semibold tracking-wide text-white/90">24時間の予報</h3>
+          <span class="text-xs text-white/60">横にスクロールできます</span>
+        </div>
+        <div id="hourly-list" class="flex gap-2.5 overflow-x-auto scroll-x-clean pb-2"></div>
+      </section>
+
+      <!-- Chart + Weekly Grid -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Interactive Chart -->
+        <section class="glass rounded-3xl p-5 lg:col-span-7 flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <h3 class="text-sm font-semibold tracking-wide text-white/90">時間ごとの推移</h3>
+            <div class="inline-flex rounded-xl p-0.5 glass-soft" role="tablist" aria-label="グラフ切り替え">
+              <button id="tab-temp" type="button" role="tab" aria-selected="true" class="px-3 py-1.5 text-xs font-semibold rounded-[10px] transition bg-white text-slate-900">気温</button>
+              <button id="tab-precip" type="button" role="tab" aria-selected="false" class="px-3 py-1.5 text-xs font-semibold rounded-[10px] transition text-white/80 hover:text-white">降水確率</button>
+            </div>
+          </div>
+          <div class="relative h-64 w-full">
+            <canvas id="weather-chart"></canvas>
+          </div>
+        </section>
+
+        <!-- Weekly Forecast -->
+        <section class="glass rounded-3xl p-5 lg:col-span-5">
+          <h3 class="text-sm font-semibold tracking-wide text-white/90 mb-3.5">週間予報</h3>
+          <div id="weekly-list" class="space-y-2.5"></div>
+        </section>
+      </div>
+
+      <!-- Detail Metrics -->
+      <section class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div class="glass rounded-2xl p-4">
+          <p class="text-xs text-white/65 mb-1">体感温度</p>
+          <p id="metric-feels" class="text-xl font-bold">--°</p>
+          <p id="metric-feels-note" class="text-[11px] text-white/65 mt-1">--</p>
+        </div>
+        <div class="glass rounded-2xl p-4">
+          <p class="text-xs text-white/65 mb-1">湿度</p>
+          <p id="metric-humidity" class="text-xl font-bold">--%</p>
+          <p id="metric-humidity-note" class="text-[11px] text-white/65 mt-1">--</p>
+        </div>
+        <div class="glass rounded-2xl p-4">
+          <p class="text-xs text-white/65 mb-1">風速</p>
+          <p id="metric-wind" class="text-xl font-bold">-- m/s</p>
+          <p id="metric-wind-dir" class="text-[11px] text-white/65 mt-1">--</p>
+        </div>
+        <div class="glass rounded-2xl p-4">
+          <p class="text-xs text-white/65 mb-1">気圧</p>
+          <p id="metric-pressure" class="text-xl font-bold">-- hPa</p>
+          <p id="metric-pressure-note" class="text-[11px] text-white/65 mt-1">--</p>
+        </div>
+        <div class="glass rounded-2xl p-4">
+          <p class="text-xs text-white/65 mb-1">降水量</p>
+          <p id="metric-precip" class="text-xl font-bold">-- mm</p>
+          <p id="metric-precip-note" class="text-[11px] text-white/65 mt-1">現在の1時間値</p>
+        </div>
+        <div class="glass rounded-2xl p-4">
+          <p class="text-xs text-white/65 mb-1">日の出 / 日の入</p>
+          <p id="metric-sunrise" class="text-base font-bold leading-snug">--:--</p>
+          <p id="metric-sunset" class="text-xs text-white/80 mt-0.5">入 --:--</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="mt-6 text-center text-[11px] text-white/55">
+      気象データ取得先：Open-Meteo（取得できない環境では高知・各地の季節平年値をもとにしたサンプルデータを表示します）
+    </footer>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 hidden glass rounded-full px-4 py-2 text-xs font-medium text-white shadow-xl"></div>
+
+  <script>
+    // ---- Default Cities (verified coordinates) ----
+    const DEFAULT_CITIES = [
+      { id: 'kami', name: '香美市', region: '高知県', lat: 33.6039, lon: 133.6862, tz: 'Asia/Tokyo' },
+      { id: 'kochi', name: '高知市', region: '高知県', lat: 33.5597, lon: 133.5311, tz: 'Asia/Tokyo' },
+      { id: 'tokyo', name: '東京', region: '東京都', lat: 35.6762, lon: 139.6503, tz: 'Asia/Tokyo' },
+      { id: 'osaka', name: '大阪', region: '大阪府', lat: 34.6937, lon: 135.5023, tz: 'Asia/Tokyo' },
+      { id: 'sapporo', name: '札幌', region: '北海道', lat: 43.0618, lon: 141.3545, tz: 'Asia/Tokyo' },
+      { id: 'fukuoka', name: '福岡', region: '福岡県', lat: 33.5902, lon: 130.4017, tz: 'Asia/Tokyo' },
+      { id: 'naha', name: '那覇', region: '沖縄県', lat: 26.2124, lon: 127.6809, tz: 'Asia/Tokyo' }
+    ];
+
+    // ---- Grounded December seasonal fallback profiles ----
+    // Kochi / Kami anchored to JMA December 21 normal (avg 8.1°C, max 13.7°C, min 3.6°C, pressure 1019.8 hPa)
+    const FALLBACK_PROFILES = {
+      kami: { tempOffset: 0, baseMin: 3.6, baseMax: 13.7, humidity: 64, wind: 2.3, pressure: 1020, codes: [0, 1, 2, 0, 1, 61, 0], precipProb: [10, 15, 25, 10, 20, 65, 10], sunrise: '07:03', sunset: '17:04' },
+      kochi: { tempOffset: 0.4, baseMin: 4.0, baseMax: 14.0, humidity: 62, wind: 2.8, pressure: 1020, codes: [0, 1, 2, 0, 1, 61, 0], precipProb: [10, 15, 25, 10, 20, 60, 10], sunrise: '07:04', sunset: '17:05' },
+      tokyo: { tempOffset: -1.0, baseMin: 3.2, baseMax: 12.1, humidity: 52, wind: 3.4, pressure: 1018, codes: [0, 0, 1, 2, 1, 0, 1], precipProb: [5, 10, 15, 30, 20, 10, 15], sunrise: '06:47', sunset: '16:32' },
+      osaka: { tempOffset: -0.6, baseMin: 4.2, baseMax: 11.8, humidity: 58, wind: 3.1, pressure: 1019, codes: [1, 0, 2, 2, 1, 61, 1], precipProb: [15, 10, 30, 35, 20, 55, 20], sunrise: '07:01', sunset: '16:50' },
+      sapporo: { tempOffset: -9.5, baseMin: -5.2, baseMax: 1.4, humidity: 72, wind: 4.2, pressure: 1012, codes: [71, 73, 3, 71, 2, 71, 3], precipProb: [60, 75, 35, 55, 25, 65, 40], sunrise: '07:02', sunset: '16:03' },
+      fukuoka: { tempOffset: 0.6, baseMin: 5.1, baseMax: 12.6, humidity: 65, wind: 3.8, pressure: 1021, codes: [2, 1, 61, 2, 1, 0, 1], precipProb: [25, 15, 60, 30, 15, 10, 20], sunrise: '07:17', sunset: '17:13' },
+      naha: { tempOffset: 10.5, baseMin: 15.8, baseMax: 21.1, humidity: 70, wind: 5.1, pressure: 1020, codes: [2, 1, 1, 61, 2, 1, 0], precipProb: [30, 20, 20, 55, 25, 15, 10], sunrise: '07:12', sunset: '17:43' }
+    };
+
+    // ---- App State ----
+    const state = {
+      cities: [...DEFAULT_CITIES],
+      favorites: loadFavorites(),
+      currentCity: DEFAULT_CITIES[0],
+      unit: 'C',
+      chartMode: 'temp',
+      weatherData: null,
+      isLive: false,
+      chartInstance: null
+    };
+
+    function loadFavorites() {
+      try {
+        const raw = localStorage.getItem('weather_fav_cities_v1');
+        if (!raw) return ['kami', 'tokyo', 'osaka'];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) && parsed.length > 0 ? parsed : ['kami', 'tokyo', 'osaka'];
+      } catch (e) {
+        return ['kami', 'tokyo', 'osaka'];
+      }
+    }
+
+    function saveFavorites() {
+      try {
+        localStorage.setItem('weather_fav_cities_v1', JSON.stringify(state.favorites));
+      } catch (e) {
+        // Ignore storage restrictions
+      }
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden', 'toast-enter');
+      void el.offsetWidth;
+      el.classList.add('toast-enter');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => {
+        el.classList.add('hidden');
+      }, 2800);
+    }
+
+    // ---- Weather Code Helpers (WMO) ----
+    function getWeatherInfo(code, isNight = false) {
+      if (code === 0) return { label: isNight ? '快晴（夜）' : '快晴', theme: isNight ? 'theme-clear-night' : 'theme-clear-day', icon: isNight ? 'moon' : 'sun' };
+      if (code === 1) return { label: '晴れ', theme: isNight ? 'theme-clear-night' : 'theme-clear-day', icon: isNight ? 'moon-cloud' : 'sun-cloud' };
+      if (code === 2) return { label: '一部くもり', theme: 'theme-cloudy', icon: isNight ? 'moon-cloud' : 'sun-cloud' };
+      if (code === 3) return { label: 'くもり', theme: 'theme-cloudy', icon: 'cloud' };
+      if (code === 45 || code === 48) return { label: '霧', theme: 'theme-cloudy', icon: 'cloud' };
+      if ([51, 53, 55, 56, 57].includes(code)) return { label: '霧雨', theme: 'theme-rain', icon: 'rain' };
+      if ([61, 63, 65, 66, 67, 80, 81, 82].includes(code)) {
+        const heavy = [65, 82].includes(code);
+        return { label: heavy ? '強い雨' : '雨', theme: 'theme-rain', icon: 'rain' };
+      }
+      if ([71, 73, 75, 77, 85, 86].includes(code)) return { label: '雪', theme: 'theme-snow', icon: 'snow' };
+      if ([95, 96, 99].includes(code)) return { label: '雷雨', theme: 'theme-storm', icon: 'storm' };
+      return { label: 'くもり', theme: 'theme-cloudy', icon: 'cloud' };
+    }
+
+    function getWeatherSvg(kind, size = 32) {
+      const s = size;
+      switch (kind) {
+        case 'sun':
+          return `<svg width="${s}" height="${s}" viewBox="0 0 64 64" fill="none">
+            <circle cx="32" cy="32" r="14" fill="#FDE047"/>
+            <g stroke="#FACC15" stroke-width="4" stroke-linecap="round">
+              <line x1="32" y1="6" x2="32" y2="12"/><line x1="32" y1="52" x2="32" y2="58"/>
+              <line x1="6" y1="32" x2="12" y2="32"/><line x1="52" y1="32" x2="58" y2="32"/>
+              <line x1="13.6" y1="13.6" x2="17.9" y2="17.9"/><line x1="46.1" y1="46.1" x2="50.4" y2="50.4"/>
+              <line x1="50.4" y1="13.6" x2="46.1" y2="17.9"/><line x1="17.9" y1="46.1" x2="13.6" y2="50.4"/>
+            </g>
+          </svg>`;
+        case 'moon':
+          return `<svg width="${s}" height="${s}" viewBox="0 0 64 64" fill="none">
+            <path d="M44 37.5A17 17 0 0 1 26.5 20c0-3.2.9-6.2 2.4-8.8A19 19 0 1 0 52.8 35.1 16.9 16.9 0 0 1 44 37.5Z" fill="#FEF08A"/>
+            <circle cx="48" cy="16" r="2.2" fill="#E0E7FF"/>
+            <circle cx="40" cy="10" r="1.5" fill="#C7D2FE"/>
+          </svg>`;
+        case 'sun-cloud':
+          return `<svg width="${s}" height="${s}" viewBox="0 0 64 64" fill="none">
+            <circle cx="26" cy="24" r="11" fill="#FDE047"/>
+            <path d="M22 46h25a10 10 0 0 0 1.4-19.9A13 13 0 0 0 23 29.5a8.5 8.5 0 0 0-1 16.5Z" fill="#F8FAFC"/>
+          </svg>`;
+        case 'moon-cloud':
+          return `<svg width="${s}" height="${s}" viewBox="0 0 64 64" fill="none">
+            <path d="M31 24a10 10 0 0 1-10-10c0-1.6.4-3.1 1-4.5A11.5 11.5 0 1 0 35.5 23c-1.4.6-2.9 1-4.5 1Z" fill="#FEF08A"/>
+            <path d="M21 47h26a9.5 9.5 0 0 0 1.3-18.9A12.5 12.5 0 0 0 24 31a8 8 0 0 0-3 16Z" fill="#E2E8F0"/>
+          </svg>`;
+        case 'rain':
+          return `<svg width="${s}" height="${s}" viewBox="0 0 64 64" fill="none">
+            <path d="M18 37h28a9.5 9.5 0 0 0 1.2-18.9A13 13 0 0 0 22 21a8 8 0 0 0-4 16Z" fill="#CBD5E1"/>
+            <g stroke="#7DD3FC" stroke-width="3.5" stroke-linecap="round">
+              <line x1="23" y1="43" x2="19" y2="52"/>
+              <line x1="34" y1="43" x2="30" y2="52"/>
+              <line x1="45" y1="43" x2="41" y2="52"/>
+            </g>
+          </svg>`;
+        case 'snow':
+          return `<svg width="${s}" height="${s}" viewBox="0 0 64 64" fill="none">
+            <path d="M18 37h28a9.5 9.5 0 0 0 1.2-18.9A13 13 0 0 0 22 21a8 8 0 0 0-4 16Z" fill="#E2E8F0"/>
+            <circle cx="22" cy="47" r="2.8" fill="#F8FAFC"/>
+            <circle cx="33" cy="51" r="2.8" fill="#F8FAFC"/>
+            <circle cx="44" cy="46" r="2.8" fill="#F8FAFC"/>
+          </svg>`;
+        case 'storm':
+          return `<svg width="${s}" height="${s}" viewBox="0 0 64 64" fill="none">
+            <path d="M18 36h28a9.5 9.5 0 0 0 1.2-18.9A13 13 0 0 0 22 20a8 8 0 0 0-4 16Z" fill="#94A3B8"/>
+            <polygon points="34,36 25,49 32,49 29,59 41,44 34,44" fill="#FACC15"/>
+          </svg>`;
+        default:
+          return `<svg width="${s}" height="${s}" viewBox="0 0 64 64" fill="none">
+            <path d="M18 44h28a10 10 0 0 0 1.3-19.9A13.5 13.5 0 0 0 21 27a8.5 8.5 0 0 0-3 17Z" fill="#E2E8F0"/>
+          </svg>`;
+      }
+    }
+
+    function formatTemp(c) {
+      if (c === null || c === undefined || Number.isNaN(c)) return '--°';
+      const val = state.unit === 'C' ? Math.round(c) : Math.round((c * 9) / 5 + 32);
+      return `${val}°`;
+    }
+
+    function convertTempValue(c) {
+      return state.unit === 'C' ? Math.round(c * 10) / 10 : Math.round(((c * 9) / 5 + 32) * 10) / 10;
+    }
+
+    function windDirectionLabel(deg) {
+      const dirs = ['北', '北北東', '北東', '東北東', '東', '東南東', '南東', '南南東', '南', '南南西', '南西', '西南西', '西', '西北西', '北西', '北北西'];
+      const idx = Math.round(((deg || 0) % 360) / 22.5) % 16;
+      return dirs[idx];
+    }
+
+    function buildComfortTip(tempC, code, windMs, precipProb) {
+      if ([61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99].includes(code) || precipProb >= 55) {
+        return '雨に備えて傘をお持ちください。足元が滑りやすいのでお気をつけて。';
+      }
+      if ([71, 73, 75, 77, 85, 86].includes(code)) {
+        return '雪の予報です。しっかり防寒し、路面凍結にも注意してください。';
+      }
+      if (tempC <= 5) {
+        return windMs >= 4 ? '冷え込みと風が強い一日です。厚手のコートやマフラーが安心です。' : '朝晩は冷え込みます。暖かい上着を重ねてお出かけください。';
+      }
+      if (tempC <= 12) {
+        return '肌寒い陽気です。ニットやジャケットなど調節しやすい服装が快適です。';
+      }
+      if (tempC <= 20) {
+        return '過ごしやすい気温です。軽い羽織りものがあると安心です。';
+      }
+      return '暖かい一日になりそうです。こまめな水分補給を心がけてください。';
+    }
+
+    // ---- Sky Effects ----
+    function renderSkyEffects(theme) {
+      const container = document.getElementById('sky-effects');
+      container.innerHTML = '';
+      if (theme === 'theme-rain' || theme === 'theme-storm') {
+        for (let i = 0; i < 36; i++) {
+          const d = document.createElement('div');
+          d.className = 'rain-drop';
+          d.style.left = `${Math.random() * 105}%`;
+          d.style.animationDuration = `${0.65 + Math.random() * 0.65}s`;
+          d.style.animationDelay = `${Math.random() * 1.4}s`;
+          container.appendChild(d);
+        }
+      } else if (theme === 'theme-snow') {
+        for (let i = 0; i < 32; i++) {
+          const f = document.createElement('div');
+          f.className = 'snow-flake';
+          const sz = 3 + Math.random() * 4.5;
+          f.style.width = `${sz}px`;
+          f.style.height = `${sz}px`;
+          f.style.left = `${Math.random() * 100}%`;
+          f.style.animationDuration = `${5 + Math.random() * 5}s`;
+          f.style.animationDelay = `${Math.random() * 5}s`;
+          container.appendChild(f);
+        }
+      } else if (theme === 'theme-clear-night') {
+        for (let i = 0; i < 42; i++) {
+          const st = document.createElement('div');
+          st.className = 'star-dot';
+          const sz = 1.5 + Math.random() * 2;
+          st.style.width = `${sz}px`;
+          st.style.height = `${sz}px`;
+          st.style.left = `${Math.random() * 100}%`;
+          st.style.top = `${Math.random() * 60}%`;
+          st.style.animationDuration = `${1.8 + Math.random() * 2.8}s`;
+          st.style.animationDelay = `${Math.random() * 2.5}s`;
+          container.appendChild(st);
+        }
+      }
+    }
+
+    // ---- Build Fallback Weather Data (when offline / blocked) ----
+    function buildFallbackData(city) {
+      const p = FALLBACK_PROFILES[city.id] || FALLBACK_PROFILES.kami;
+      const now = new Date();
+      const currentHour = now.getHours();
+
+      const hourly = [];
+      for (let i = 0; i < 24; i++) {
+        const dt = new Date(now);
+        dt.setHours(currentHour + i, 0, 0, 0);
+        const h = dt.getHours();
+        const wave = Math.sin(((h - 6) / 24) * Math.PI * 2 - Math.PI / 2); // trough ~06, peak ~14-15
+        const t = (p.baseMin + p.baseMax) / 2 + ((p.baseMax - p.baseMin) / 2) * wave;
+        const isNight = h < 6 || h >= 18;
+        const code = i < 6 ? p.codes[0] : i < 14 ? p.codes[1] : p.codes[2];
+        const pop = Math.max(5, Math.min(90, p.precipProb[0] + (i >= 12 ? 10 : 0) + (h >= 15 && h <= 20 ? 5 : 0)));
+        hourly.push({
+          label: i === 0 ? '現在' : `${h}時`,
+          temp: Math.round(t * 10) / 10,
+          precipProb: pop,
+          code,
+          isNight
+        });
+      }
+
+      const dayNames = ['日', '月', '火', '水', '木', '金', '土'];
+      const daily = [];
+      for (let d = 0; d < 7; d++) {
+        const dt = new Date(now);
+        dt.setDate(now.getDate() + d);
+        const swing = [0, 0.5, -0.4, -0.8, 0.2, -0.6, 0.4][d];
+        daily.push({
+          label: d === 0 ? '今日' : `${dt.getMonth() + 1}/${dt.getDate()}(${dayNames[dt.getDay()]})`,
+          code: p.codes[d % p.codes.length],
+          max: Math.round((p.baseMax + swing) * 10) / 10,
+          min: Math.round((p.baseMin + swing * 0.8) * 10) / 10,
+          precipProb: p.precipProb[d % p.precipProb.length]
+        });
+      }
+
+      const cur = hourly[0];
+      return {
+        current: {
+          temp: cur.temp,
+          feelsLike: Math.round((cur.temp - p.wind * 0.45) * 10) / 10,
+          humidity: p.humidity,
+          windSpeed: p.wind,
+          windDir: 315,
+          pressure: p.pressure,
+          precip: p.codes[0] >= 61 ? 1.2 : 0.0,
+          code: cur.code,
+          isNight: cur.isNight,
+          sunrise: p.sunrise,
+          sunset: p.sunset
+        },
+        hourly,
+        daily,
+        fetchedAt: now
+      };
+    }
+
+    // ---- Fetch Live Open-Meteo Forecast ----
+    async function fetchLiveWeather(city) {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(city.lat)}&longitude=${encodeURIComponent(city.lon)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,pressure_msl,wind_speed_10m,wind_direction_10m&hourly=temperature_2m,precipitation_probability,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&wind_speed_unit=ms&timezone=auto&forecast_days=7`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5500);
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+
+        const now = new Date();
+        const curTime = json.current?.time || '';
+        const hourlyTimes = json.hourly?.time || [];
+        let startIdx = hourlyTimes.findIndex(t => t >= curTime.slice(0, 13));
+        if (startIdx < 0) startIdx = 0;
+
+        const hourly = [];
+        for (let i = 0; i < 24; i++) {
+          const idx = startIdx + i;
+          if (idx >= hourlyTimes.length) break;
+          const hStr = hourlyTimes[idx].slice(11, 13);
+          const hNum = parseInt(hStr, 10);
+          hourly.push({
+            label: i === 0 ? '現在' : `${hNum}時`,
+            temp: json.hourly.temperature_2m[idx],
+            precipProb: json.hourly.precipitation_probability?.[idx] ?? 0,
+            code: json.hourly.weather_code[idx],
+            isNight: json.hourly.is_day ? json.hourly.is_day[idx] === 0 : (hNum < 6 || hNum >= 18)
+          });
+        }
+
+        const dayNames = ['日', '月', '火', '水', '木', '金', '土'];
+        const daily = (json.daily?.time || []).map((t, i) => {
+          const [y, m, d] = t.split('-').map(Number);
+          const dt = new Date(y, m - 1, d);
+          return {
+            label: i === 0 ? '今日' : `${m}/${d}(${dayNames[dt.getDay()]})`,
+            code: json.daily.weather_code[i],
+            max: json.daily.temperature_2m_max[i],
+            min: json.daily.temperature_2m_min[i],
+            precipProb: json.daily.precipitation_probability_max?.[i] ?? 0
+          };
+        });
+
+        const sunrise = (json.daily?.sunrise?.[0] || '').slice(11, 16) || '--:--';
+        const sunset = (json.daily?.sunset?.[0] || '').slice(11, 16) || '--:--';
+
+        return {
+          current: {
+            temp: json.current.temperature_2m,
+            feelsLike: json.current.apparent_temperature,
+            humidity: json.current.relative_humidity_2m,
+            windSpeed: json.current.wind_speed_10m,
+            windDir: json.current.wind_direction_10m,
+            pressure: Math.round(json.current.pressure_msl),
+            precip: json.current.precipitation ?? 0,
+            code: json.current.weather_code,
+            isNight: json.current.is_day === 0,
+            sunrise,
+            sunset
+          },
+          hourly,
+          daily,
+          fetchedAt: now
+        };
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    // ---- Load & Render ----
+    async function loadCity(city, silent = false) {
+      state.currentCity = city;
+      renderCityPills();
+      updateFavButton();
+
+      const refreshIcon = document.getElementById('refresh-icon');
+      refreshIcon.classList.add('spinner');
+      document.getElementById('data-status-text').textContent = '更新中...';
+
+      try {
+        const live = await fetchLiveWeather(city);
+        state.weatherData = live;
+        state.isLive = true;
+        if (!silent) showToast(`${city.name}の最新天気を取得しました`);
+      } catch (err) {
+        state.weatherData = buildFallbackData(city);
+        state.isLive = false;
+        if (!silent) showToast('オフラインのためサンプルデータを表示しています');
+      } finally {
+        refreshIcon.classList.remove('spinner');
+      }
+
+      renderAll();
+    }
+
+    function renderCityPills() {
+      const container = document.getElementById('city-pills');
+      const ordered = [...state.cities].sort((a, b) => {
+        const aFav = state.favorites.includes(a.id) ? 0 : 1;
+        const bFav = state.favorites.includes(b.id) ? 0 : 1;
+        return aFav - bFav;
+      });
+      container.innerHTML = '';
+      ordered.forEach(city => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `city-pill shrink-0 px-3 py-2 rounded-xl text-xs font-medium glass-soft hover:bg-white/20 ${city.id === state.currentCity.id ? 'active' : ''}`;
+        const star = state.favorites.includes(city.id) ? '★ ' : '';
+        btn.textContent = `${star}${city.name}`;
+        btn.addEventListener('click', () => {
+          if (city.id !== state.currentCity.id) loadCity(city);
+        });
+        container.appendChild(btn);
+      });
+    }
+
+    function updateFavButton() {
+      const isFav = state.favorites.includes(state.currentCity.id);
+      const icon = document.getElementById('fav-icon');
+      icon.setAttribute('fill', isFav ? '#FDE047' : 'none');
+      icon.setAttribute('stroke', isFav ? '#FDE047' : 'rgba(255,255,255,0.75)');
+    }
+
+    function renderAll() {
+      const data = state.weatherData;
+      if (!data) return;
+
+      const cur = data.current;
+      const info = getWeatherInfo(cur.code, cur.isNight);
+
+      // Theme & atmosphere
+      document.body.className = info.theme;
+      renderSkyEffects(info.theme);
+
+      // Status badge
+      const dot = document.getElementById('data-dot');
+      const statusText = document.getElementById('data-status-text');
+      if (state.isLive) {
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-300';
+        statusText.textContent = 'ライブデータ';
+      } else {
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-300';
+        statusText.textContent = 'サンプルデータ（平年値ベース）';
+      }
+      const ft = data.fetchedAt;
+      document.getElementById('updated-at').textContent = `${String(ft.getHours()).padStart(2, '0')}:${String(ft.getMinutes()).padStart(2, '0')} 更新`;
+
+      // Hero
+      document.getElementById('city-name').textContent = state.currentCity.name;
+      document.getElementById('city-region').textContent = state.currentCity.region || '';
+      const dayNames = ['日', '月', '火', '水', '木', '金', '土'];
+      document.getElementById('current-date').textContent = `${ft.getFullYear()}年${ft.getMonth() + 1}月${ft.getDate()}日（${dayNames[ft.getDay()]}）`;
+      document.getElementById('current-temp').textContent = formatTemp(cur.temp);
+      document.getElementById('current-desc').textContent = info.label;
+      const todayDaily = data.daily[0];
+      document.getElementById('current-hilo').textContent = `最高 ${formatTemp(todayDaily?.max)} / 最低 ${formatTemp(todayDaily?.min)}`;
+      document.getElementById('hero-icon').innerHTML = getWeatherSvg(info.icon, 96);
+      document.getElementById('comfort-tip').textContent = buildComfortTip(cur.temp, cur.code, cur.windSpeed, todayDaily?.precipProb ?? 0);
+
+      // Hourly strip
+      const hourlyEl = document.getElementById('hourly-list');
+      hourlyEl.innerHTML = '';
+      data.hourly.forEach((h, idx) => {
+        const hi = getWeatherInfo(h.code, h.isNight);
+        const card = document.createElement('div');
+        card.className = `shrink-0 w-[68px] rounded-2xl py-3 px-2 flex flex-col items-center gap-1.5 ${idx === 0 ? 'bg-white/20 border border-white/30' : 'glass-soft'}`;
+        card.innerHTML = `
+          <span class="text-[11px] font-medium text-white/80">${h.label}</span>
+          <div class="w-8 h-8 flex items-center justify-center">${getWeatherSvg(hi.icon, 30)}</div>
+          <span class="text-sm font-bold">${formatTemp(h.temp)}</span>
+          <span class="text-[10px] font-medium text-sky-200">${h.precipProb}%</span>
+        `;
+        hourlyEl.appendChild(card);
+      });
+
+      // Weekly list with scaled temp range bar
+      const weeklyEl = document.getElementById('weekly-list');
+      weeklyEl.innerHTML = '';
+      const weekMin = Math.min(...data.daily.map(d => d.min));
+      const weekMax = Math.max(...data.daily.map(d => d.max));
+      const span = Math.max(1, weekMax - weekMin);
+      data.daily.forEach(d => {
+        const di = getWeatherInfo(d.code, false);
+        const leftPct = ((d.min - weekMin) / span) * 100;
+        const widthPct = Math.max(8, ((d.max - d.min) / span) * 100);
+        const row = document.createElement('div');
+        row.className = 'flex items-center gap-2.5 py-1.5 px-2 rounded-xl hover:bg-white/10 transition';
+        row.innerHTML = `
+          <span class="w-[74px] text-xs font-medium text-white/90 shrink-0">${d.label}</span>
+          <div class="w-7 h-7 flex items-center justify-center shrink-0">${getWeatherSvg(di.icon, 24)}</div>
+          <span class="w-8 text-[11px] font-medium text-sky-200 text-right shrink-0">${d.precipProb}%</span>
+          <span class="w-8 text-xs text-white/75 text-right shrink-0">${formatTemp(d.min)}</span>
+          <div class="flex-1 h-2 rounded-full bg-white/15 relative overflow-hidden min-w-[44px]">
+            <div class="absolute top-0 bottom-0 rounded-full bg-gradient-to-r from-sky-300 via-amber-300 to-orange-400" style="left:${leftPct}%;width:${widthPct}%;"></div>
+          </div>
+          <span class="w-8 text-xs font-semibold text-right shrink-0">${formatTemp(d.max)}</span>
+        `;
+        weeklyEl.appendChild(row);
+      });
+
+      // Detail metrics
+      document.getElementById('metric-feels').textContent = formatTemp(cur.feelsLike);
+      document.getElementById('metric-feels-note').textContent = cur.feelsLike < cur.temp - 1.5 ? '風によりやや寒め' : cur.feelsLike > cur.temp + 1.5 ? 'やや暖かめ' : '気温とほぼ同じ';
+      document.getElementById('metric-humidity').textContent = `${Math.round(cur.humidity)}%`;
+      document.getElementById('metric-humidity-note').textContent = cur.humidity < 45 ? '乾燥に注意' : cur.humidity > 75 ? '蒸し暑さ・湿気高め' : '快適め';
+      document.getElementById('metric-wind').textContent = `${Number(cur.windSpeed).toFixed(1)} m/s`;
+      document.getElementById('metric-wind-dir').textContent = `${windDirectionLabel(cur.windDir)}の風`;
+      document.getElementById('metric-pressure').textContent = `${Math.round(cur.pressure)} hPa`;
+      document.getElementById('metric-pressure-note').textContent = cur.pressure < 1010 ? 'やや低め' : cur.pressure > 1020 ? '高気圧圏内' : '平年並み';
+      document.getElementById('metric-precip').textContent = `${Number(cur.precip).toFixed(1)} mm`;
+      document.getElementById('metric-sunrise').textContent = `出 ${cur.sunrise}`;
+      document.getElementById('metric-sunset').textContent = `入 ${cur.sunset}`;
+
+      renderChart();
+    }
+
+    function renderChart() {
+      const data = state.weatherData;
+      if (!data || typeof Chart === 'undefined') return;
+      const ctx = document.getElementById('weather-chart').getContext('2d');
+      if (state.chartInstance) {
+        state.chartInstance.destroy();
+      }
+
+      const slice = data.hourly.slice(0, 18);
+      const labels = slice.map(h => h.label);
+      const isTemp = state.chartMode === 'temp';
+      const values = isTemp ? slice.map(h => convertTempValue(h.temp)) : slice.map(h => h.precipProb);
+
+      state.chartInstance = new Chart(ctx, {
+        type: isTemp ? 'line' : 'bar',
+        data: {
+          labels,
+          datasets: [{
+            label: isTemp ? `気温 (°${state.unit})` : '降水確率 (%)',
+            data: values,
+            borderColor: isTemp ? '#fde047' : '#7dd3fc',
+            backgroundColor: isTemp ? 'rgba(253, 224, 71, 0.18)' : 'rgba(125, 211, 252, 0.55)',
+            borderWidth: isTemp ? 2.5 : 0,
+            borderRadius: isTemp ? 0 : 6,
+            fill: isTemp,
+            tension: 0.38,
+            pointRadius: isTemp ? 3 : 0,
+            pointHoverRadius: 5,
+            pointBackgroundColor: '#ffffff'
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: 'rgba(15, 23, 42, 0.9)',
+              titleColor: '#f8fafc',
+              bodyColor: '#e2e8f0',
+              padding: 10,
+              cornerRadius: 10,
+              callbacks: {
+                label: (item) => isTemp ? ` ${item.raw}°${state.unit}` : ` ${item.raw}%`
+              }
+            }
+          },
+          scales: {
+            x: {
+              ticks: { color: 'rgba(255,255,255,0.75)', font: { size: 11 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 9 },
+              grid: { display: false }
+            },
+            y: {
+              min: isTemp ? undefined : 0,
+              max: isTemp ? undefined : 100,
+              ticks: {
+                color: 'rgba(255,255,255,0.75)',
+                font: { size: 11 },
+                callback: (v) => isTemp ? `${v}°` : `${v}%`
+              },
+              grid: { color: 'rgba(255,255,255,0.12)' }
+            }
+          }
+        }
+      });
+    }
+
+    // ---- Search Handler ----
+    async function handleSearch(e) {
+      e.preventDefault();
+      const input = document.getElementById('city-search');
+      const query = input.value.trim();
+      if (!query) return;
+
+      // Check local list first
+      const localMatch = state.cities.find(c =>
+        c.name.toLowerCase().includes(query.toLowerCase()) ||
+        (c.region && c.region.toLowerCase().includes(query.toLowerCase()))
+      );
+      if (localMatch) {
+        input.value = '';
+        await loadCity(localMatch);
+        return;
+      }
+
+      // Query Open-Meteo Geocoding API
+      try {
+        const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=1&language=ja&format=json`);
+        if (!res.ok) throw new Error('search failed');
+        const json = await res.json();
+        const hit = json.results?.[0];
+        if (!hit) {
+          showToast(`「${query}」が見つかりませんでした`);
+          return;
+        }
+        const newCity = {
+          id: `geo_${hit.id}`,
+          name: hit.name,
+          region: hit.admin1 || hit.country || '',
+          lat: hit.latitude,
+          lon: hit.longitude,
+          tz: hit.timezone || 'auto'
+        };
+        if (!state.cities.some(c => c.id === newCity.id)) {
+          state.cities.push(newCity);
+        }
+        input.value = '';
+        await loadCity(newCity);
+      } catch (err) {
+        showToast('オフライン環境のため新規都市の検索ができません。上の都市ボタンをお試しください。');
+      }
+    }
+
+    // ---- Event Listeners ----
+    document.getElementById('search-form').addEventListener('submit', handleSearch);
+
+    document.getElementById('refresh-btn').addEventListener('click', () => {
+      loadCity(state.currentCity);
+    });
+
+    document.getElementById('fav-btn').addEventListener('click', () => {
+      const id = state.currentCity.id;
+      if (state.favorites.includes(id)) {
+        state.favorites = state.favorites.filter(x => x !== id);
+        showToast(`${state.currentCity.name}をお気に入りから外しました`);
+      } else {
+        state.favorites.push(id);
+        showToast(`${state.currentCity.name}をお気に入りに追加しました`);
+      }
+      saveFavorites();
+      updateFavButton();
+      renderCityPills();
+    });
+
+    document.getElementById('unit-c').addEventListener('click', () => {
+      if (state.unit === 'C') return;
+      state.unit = 'C';
+      document.getElementById('unit-c').className = 'px-3 py-1.5 text-xs font-semibold rounded-[10px] transition bg-white text-slate-900 shadow-sm';
+      document.getElementById('unit-f').className = 'px-3 py-1.5 text-xs font-semibold rounded-[10px] transition text-white/80 hover:text-white';
+      renderAll();
+    });
+
+    document.getElementById('unit-f').addEventListener('click', () => {
+      if (state.unit === 'F') return;
+      state.unit = 'F';
+      document.getElementById('unit-f').className = 'px-3 py-1.5 text-xs font-semibold rounded-[10px] transition bg-white text-slate-900 shadow-sm';
+      document.getElementById('unit-c').className = 'px-3 py-1.5 text-xs font-semibold rounded-[10px] transition text-white/80 hover:text-white';
+      renderAll();
+    });
+
+    document.getElementById('tab-temp').addEventListener('click', () => {
+      if (state.chartMode === 'temp') return;
+      state.chartMode = 'temp';
+      document.getElementById('tab-temp').setAttribute('aria-selected', 'true');
+      document.getElementById('tab-precip').setAttribute('aria-selected', 'false');
+      document.getElementById('tab-temp').className = 'px-3 py-1.5 text-xs font-semibold rounded-[10px] transition bg-white text-slate-900';
+      document.getElementById('tab-precip').className = 'px-3 py-1.5 text-xs font-semibold rounded-[10px] transition text-white/80 hover:text-white';
+      renderChart();
+    });
+
+    document.getElementById('tab-precip').addEventListener('click', () => {
+      if (state.chartMode === 'precip') return;
+      state.chartMode = 'precip';
+      document.getElementById('tab-precip').setAttribute('aria-selected', 'true');
+      document.getElementById('tab-temp').setAttribute('aria-selected', 'false');
+      document.getElementById('tab-precip').className = 'px-3 py-1.5 text-xs font-semibold rounded-[10px] transition bg-white text-slate-900';
+      document.getElementById('tab-temp').className = 'px-3 py-1.5 text-xs font-semibold rounded-[10px] transition text-white/80 hover:text-white';
+      renderChart();
+    });
+
+    // ---- Init ----
+    loadCity(state.currentCity, true);
+  </script>
+</body>
+</html>
